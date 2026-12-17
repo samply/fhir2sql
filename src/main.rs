@@ -77,20 +77,18 @@ pub async fn get_pg_resource_versions(table_name: &str, pg_con_pool: &PgPool) ->
 //do a batch update of pg rows
 pub async fn update_helper(pg_con_pool: &PgPool, items: &[PgUpdateItem], table_name: &str) -> Result<(), sqlx::Error> {
 
-    let values: Vec<_> = items
-        .into_iter()
-        .map(|item| format!("({}, $${}$$)", item.id, item.resource))
-        .collect();
+    let ids: Vec<i32> = items.iter().map(|item| item.id).collect();
+    let resources: Vec<&str> = items.iter().map(|item| item.resource.as_str()).collect();
 
     let query = format!(
-        "UPDATE {} SET resource = data.resource::jsonb FROM (VALUES {}) AS data(id, resource) WHERE data.id = {}.id",
+        "UPDATE {} SET resource = data.resource::jsonb FROM unnest($1::int4[], $2::text[]) AS data(id, resource) WHERE data.id = {}.id",
         table_name,
-        values.join(","),
         table_name
     );
 
-    // shortcut: not safe for resources containing "$$"; bind the values to fix
     sqlx::query(AssertSqlSafe(query))
+    .bind(ids)
+    .bind(resources)
     .execute(pg_con_pool)
     .await?;
 
@@ -100,19 +98,15 @@ pub async fn update_helper(pg_con_pool: &PgPool, items: &[PgUpdateItem], table_n
 //do a batch insert of pg rows
 pub async fn insert_helper(pg_con_pool: &PgPool, items: &[PgInsertItem], table_name: &str) -> Result<(), anyhow::Error> {
 
-    let values: Vec<_> = items
-        .into_iter()
-        .map(|item| format!("($${}$$)", item.resource))
-        .collect();
+    let resources: Vec<&str> = items.iter().map(|item| item.resource.as_str()).collect();
 
     let query = format!(
-        "INSERT INTO {} (resource) values {};",
-        table_name,
-        values.join(",")
+        "INSERT INTO {} (resource) SELECT unnest($1::text[])::jsonb;",
+        table_name
     );
 
-    // shortcut: not safe for resources containing "$$"; bind the values to fix
     sqlx::query(AssertSqlSafe(query))
+    .bind(resources)
     .execute(pg_con_pool)
     .await?;
     Ok(())
@@ -407,10 +401,40 @@ async fn main() -> Result<(), anyhow::Error>{
                     }
                 }
             } _ = graceful_shutdown::wait_for_signal() => {                
-                break;                
+                break;
             }
         }
     }
 
-    Ok(())    
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "needs an empty Postgres database at TEST_PG_URL"]
+    async fn resources_with_quotes_survive_insert_and_update() {
+        let pool = PgPool::connect(&env::var("TEST_PG_URL").unwrap()).await.unwrap();
+        create_tables(&pool).await.unwrap();
+        let get = |pool: PgPool| async move {
+            sqlx::query_as::<_, (i32, String)>("SELECT id, resource::text FROM patient")
+                .fetch_one(&pool).await.unwrap()
+        };
+        let parse = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+
+        let inserted = r#"{"id":"a","note":"$$); DELETE FROM patient; --'"}"#;
+        insert_helper(&pool, &[PgInsertItem { resource: inserted.into() }], "patient").await.unwrap();
+        let (id, stored) = get(pool.clone()).await;
+        assert_eq!(parse(&stored), parse(inserted));
+
+        let updated = r#"{"id":"a","note":"$$'$$"}"#;
+        update_helper(&pool, &[PgUpdateItem { id, resource: updated.into() }], "patient").await.unwrap();
+        assert_eq!(parse(&get(pool.clone()).await.1), parse(updated));
+
+        // an empty batch must be a no-op, not a syntax error
+        update_helper(&pool, &[], "patient").await.unwrap();
+        insert_helper(&pool, &[], "patient").await.unwrap();
+    }
 }
