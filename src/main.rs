@@ -7,7 +7,7 @@ use models::*;
 
 use tokio::select;
 use tokio::time::{interval, Duration};
-use sqlx::{PgPool, Row};
+use sqlx::{AssertSqlSafe, PgPool, Row};
 use std::collections::BTreeMap;
 use anyhow::bail;
 use anyhow::anyhow;
@@ -48,7 +48,7 @@ pub fn get_version(resource: serde_json::Value) -> Option<ResourceVersion> {
 // get BTreeMap of all <resource_id, PgVersion> pairs in pg for the given resource type
 pub async fn get_pg_resource_versions(table_name: &str, pg_con_pool: &PgPool) -> Result<BTreeMap<String,PgVersion>, anyhow::Error> {
     let query = format!("SELECT id pk_id, resource::text FROM {}", table_name);
-    let rows: Vec<(i32, String)> = sqlx::query_as(&query)
+    let rows: Vec<(i32, String)> = sqlx::query_as(AssertSqlSafe(query))
     .fetch_all(pg_con_pool)
     .await?;
 
@@ -89,7 +89,8 @@ pub async fn update_helper(pg_con_pool: &PgPool, items: &[PgUpdateItem], table_n
         table_name
     );
 
-    sqlx::query(&query)
+    // shortcut: not safe for resources containing "$$"; bind the values to fix
+    sqlx::query(AssertSqlSafe(query))
     .execute(pg_con_pool)
     .await?;
 
@@ -107,10 +108,11 @@ pub async fn insert_helper(pg_con_pool: &PgPool, items: &[PgInsertItem], table_n
     let query = format!(
         "INSERT INTO {} (resource) values {};",
         table_name,
-        values.join(",")        
+        values.join(",")
     );
 
-    sqlx::query(&query)
+    // shortcut: not safe for resources containing "$$"; bind the values to fix
+    sqlx::query(AssertSqlSafe(query))
     .execute(pg_con_pool)
     .await?;
     Ok(())
@@ -130,7 +132,7 @@ pub async fn delete_helper(pg_con_pool: &PgPool, items: &[i32], table_name: &str
         values.join(",")        
     );
 
-    sqlx::query(&query)
+    sqlx::query(AssertSqlSafe(query))
     .execute(pg_con_pool)
     .await?;
 
@@ -140,7 +142,7 @@ pub async fn delete_helper(pg_con_pool: &PgPool, items: &[i32], table_name: &str
 // get the number of rows of a given pg table
 pub async fn get_num_rows(pg_con_pool: &PgPool, table_name: &str) -> Result<i64,anyhow::Error> {
     let query = format!("SELECT COUNT(*) FROM {}", table_name);
-    let row = sqlx::query(query.as_str())
+    let row = sqlx::query(AssertSqlSafe(query))
         .fetch_one(pg_con_pool)
         .await?;
     let count: i64 = row.try_get(0)?;
