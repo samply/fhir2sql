@@ -243,11 +243,11 @@ async fn sync_blaze_2_pg(
                 }
             }
 
-            if update_counter > 0 && update_counter % batch_size == 0 {
+            if update_batch.len() >= batch_size as usize {
                 update_helper(pg_con_pool, &update_batch, &table_name).await?;
                 update_batch.clear();
 
-            } else if insert_counter > 0 && insert_counter % batch_size == 0 {
+            } else if insert_batch.len() >= batch_size as usize {
                 insert_helper(pg_con_pool, &insert_batch, &table_name).await?;
                 insert_batch.clear();
             }
