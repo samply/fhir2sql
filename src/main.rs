@@ -16,7 +16,7 @@ use serde_json;
 use std::env;
 use tracing::{error, info, warn};
 use tracing_subscriber;
-use dotenv::dotenv;
+use dotenvy::dotenv;
 use chrono::{NaiveTime, Timelike, Utc};
 
 pub struct Config {
